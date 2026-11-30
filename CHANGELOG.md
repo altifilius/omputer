@@ -1,5 +1,18 @@
 # Changelog
 
+## Local recovery archive scheduling — November 29
+
+- Replace the 24-awake-hour monotonic timer with a daily wall-clock calendar and persistent missed-run catch-up. Suspend/reboot no longer discards the elapsed day; the PC is not woken and the report → vault → encrypted archive → verification order is unchanged.
+- Add a maintained user-timer template and real user-systemd regressions for missed-day catch-up, persistent-stamp restart deduplication and wall-clock deadlines. Tests use only task-owned marker services, never the production NAS/configuration.
+- Preserve the existing archive locks, authenticated readback, local SQLite checks and newest-healthy local retention; no application-service restart, live-data backup, NAS retention or network/security change is introduced.
+
+## Local recovery archive utility — November 14
+
+- Add an opt-in Python CLI for explicitly sealed migration/update recovery sets: stream-compress and public-key encrypt to an exact pinned CIFS store, authenticate readback, restore-check manifests and SQLite/WAL locally, then retain the newest healthy local point while transactionally pruning verified older sets.
+- Preserve the live database, original session journals and application service. Refuse changed/linked sources, unavailable or replaced mounts, incomplete migrations and unverified deletion; leave interrupted transfers visibly partial and recover interrupted pruning from private receipts.
+- Export a signed, encrypted disaster-recovery kit containing the helper, catalog and recovery instructions before source pruning. Dedicated encryption keys and password-protected recovery exports are provisioned separately; no NAS endpoint, credentials or private keys are embedded in source.
+- Add a 24-hour report-first workflow: generate a bounded evidence-based daily report, feed explicitly allowed dated report links into private vault indexes, then permit NAS archival. Preserve human text, reject unsafe/concurrently changed documents before transfer, and record actual archive outcomes afterward. Include the vault helper in signed recovery kits; unchanged backup sets refresh only the small kit when code/configuration changes.
+
 ## PC0.4.0 / Android1.4.0(23) — unread final answers and Inbox
 
 - Index completed readable assistant answers in SQLite and expose bounded exact source references in snapshots and a paged read-only endpoint, including unopened sessions and reconnect catch-up. Exclude live partials, commentary, thinking and tool payloads; preserve no-op identities and invalidate branch/older-correction read baselines.
