@@ -183,6 +183,115 @@ void main() {
     await _dispose(tester, controller);
   });
 
+  testWidgets('newer activity uses its exact indexed answer instead of raw commentary', (tester) async {
+    final controller = _controller(projects: [
+      {..._project, 'summary': 'Eski özet', 'memoryUpdatedAt': '2026-11-12T12:00:00Z',
+        'activity': {'sessionId': 'source', 'updatedAt': '2026-11-13T12:00:00Z',
+          'lastAssistantText': '__HIDDEN_COMMENTARY__ Ham kaynak'}},
+    ], sessions: [
+      {'id': 'source', 'projectId': 'phone', 'answerSummary': {'generation': 'answers', 'count': 1,
+        'latest': {'messageId': 'answer', 'revision': 1, 'sequence': 2, 'ordinal': 1, 'preview': 'Güvenli son yanıt'}}},
+      {'id': 'other', 'projectId': 'phone', 'answerSummary': {'generation': 'other', 'count': 1,
+        'latest': {'messageId': 'other-answer', 'preview': 'Başka oturumun yanıtı'}}},
+    ]);
+    await _mount(tester, controller, dense: true);
+    expect(find.text('Güvenli son yanıt'), findsOneWidget);
+    expect(find.textContaining('HIDDEN'), findsNothing);
+    expect(find.text('Başka oturumun yanıtı'), findsNothing);
+    expect(controller.loadedTranscript('source'), isNull);
+    expect((controller.native as _LocalPins).calls, isEmpty);
+    await _dispose(tester, controller);
+  });
+
+  for (final latest in <Json?>[null, {'messageId': 'answer', 'preview': '   '}]) {
+    testWidgets('empty indexed activity never falls back to raw text: $latest', (tester) async {
+      final controller = _controller(projects: [
+        {..._project, 'summary': 'Kalıcı güvenli özet', 'memoryUpdatedAt': '2026-11-12T12:00:00Z',
+          'activity': {'sessionId': 'source', 'updatedAt': '2026-11-13T12:00:00Z',
+            'lastAssistantText': '__HIDDEN_COMMENTARY__ Ham kaynak'}},
+      ], sessions: [
+        {'id': 'source', 'projectId': 'phone', 'lastAssistantText': 'Ham oturum metni',
+          'answerSummary': {'generation': 'answers', 'count': latest == null ? 0 : 1, 'latest': latest}},
+      ]);
+      await _mount(tester, controller, dense: true);
+      expect(find.text('Kalıcı güvenli özet'), findsOneWidget);
+      expect(find.textContaining('HIDDEN'), findsNothing);
+      expect(find.textContaining('Ham oturum'), findsNothing);
+      await _dispose(tester, controller);
+    });
+  }
+
+  testWidgets('older activity uses its indexed answer only after durable memory and next steps', (tester) async {
+    final controller = _controller(projects: [
+      {..._project, 'memoryUpdatedAt': '2026-11-14T12:00:00Z',
+        'activity': {'sessionId': 'source', 'updatedAt': '2026-11-13T12:00:00Z',
+          'lastAssistantText': '__HIDDEN_COMMENTARY__ Ham kaynak'}},
+    ], sessions: [
+      {'id': 'source', 'projectId': 'phone', 'answerSummary': {'generation': 'answers', 'count': 1,
+        'latest': {'messageId': 'answer', 'preview': 'Eski etkinliğin güvenli yanıtı'}}},
+    ]);
+    await _mount(tester, controller);
+    expect(find.text('Eski etkinliğin güvenli yanıtı'), findsOneWidget);
+    expect(find.textContaining('HIDDEN'), findsNothing);
+    await _dispose(tester, controller);
+  });
+
+  for (final sourceProject in <String?>[null, 'other-project']) {
+    testWidgets('activity without an exact current project/session cannot supply an answer: $sourceProject', (tester) async {
+      final controller = _controller(projects: [
+        {..._project, 'activity': {'sessionId': 'missing-or-moved',
+          'lastAssistantText': 'Eski veya taşınmış kaynak'}},
+      ], sessions: [
+        if (sourceProject != null) {'id': 'missing-or-moved', 'projectId': sourceProject,
+          'answerSummary': {'generation': 'foreign', 'count': 1,
+            'latest': {'messageId': 'foreign-answer', 'preview': 'Yanlış proje yanıtı'}}},
+        {'id': 'unrelated', 'projectId': 'phone', 'answerSummary': {'generation': 'other', 'count': 1,
+          'latest': {'messageId': 'unrelated-answer', 'preview': 'Aynı projenin başka oturumu'}}},
+      ]);
+      await _mount(tester, controller);
+      expect(find.text('Son durum henüz kaydedilmedi'), findsOneWidget);
+      expect(find.text('Eski veya taşınmış kaynak'), findsNothing);
+      expect(find.text('Yanlış proje yanıtı'), findsNothing);
+      expect(find.text('Aynı projenin başka oturumu'), findsNothing);
+      await _dispose(tester, controller);
+    });
+  }
+
+  testWidgets('legacy PC activity preview survives only for its exact session without an index', (tester) async {
+    final controller = _controller(projects: [
+      {..._project, 'activity': {'sessionId': 'legacy', 'lastAssistantText': 'Eski PC son yanıtı'}},
+    ], sessions: [{'id': 'legacy', 'projectId': 'phone'}]);
+    await _mount(tester, controller);
+    expect(find.text('Eski PC son yanıtı'), findsOneWidget);
+    await _dispose(tester, controller);
+  });
+
+  testWidgets('indexed answer does not displace newer activity next step or durable memory', (tester) async {
+    final controller = _controller(projects: [
+      {..._project, 'summary': 'Kalıcı bellek', 'memoryUpdatedAt': '2026-11-12T12:00:00Z',
+        'activity': {'sessionId': 'source', 'updatedAt': '2026-11-13T12:00:00Z', 'nextStep': 'Önce sonraki adım'}},
+    ], sessions: [
+      {'id': 'source', 'projectId': 'phone', 'answerSummary': {'generation': 'answers', 'count': 1,
+        'latest': {'messageId': 'answer', 'preview': 'İndeksli yanıt'}}},
+    ]);
+    await _mount(tester, controller);
+    expect(find.text('Önce sonraki adım'), findsOneWidget);
+    expect(find.text('İndeksli yanıt'), findsNothing);
+    controller.snapshot = Snapshot.fromJson({'projects': [
+      {..._project, 'summary': 'Yeni kalıcı bellek', 'memoryUpdatedAt': '2026-11-14T12:00:00Z',
+        'activity': {'sessionId': 'source', 'updatedAt': '2026-11-13T12:00:00Z', 'nextStep': 'Önce sonraki adım'}},
+    ], 'sessions': [
+      {'id': 'source', 'projectId': 'phone', 'answerSummary': {'generation': 'answers', 'count': 1,
+        'latest': {'messageId': 'answer', 'preview': 'İndeksli yanıt'}}},
+    ]});
+    controller.notifyListeners();
+    await tester.pump();
+    expect(find.text('Yeni kalıcı bellek'), findsOneWidget);
+    expect(find.text('İndeksli yanıt'), findsNothing);
+    expect(find.text('Önce sonraki adım'), findsNothing);
+    await _dispose(tester, controller);
+  });
+
   testWidgets('missing continuity is honest rather than substituting the project goal', (tester) async {
     final controller = _controller();
     await _mount(tester, controller);

@@ -234,36 +234,6 @@ pub fn install(layout: Layout, bundle: Option<&Path>) -> Result<Installation> {
     Ok(installation)
 }
 
-pub fn rollback_release(layout: &Layout, previous_executable: &Path) -> Result<()> {
-    validate_app_root(&layout.app)?;
-    let guard = lock(&layout.state.join("install.lock"))?;
-    guard.lock_exclusive()?;
-    let release = previous_executable
-        .parent()
-        .context("Previous executable has no release")?;
-    if release.parent() != Some(layout.app.join("releases").as_path())
-        || previous_executable.file_name() != Some(std::ffi::OsStr::new("omputer"))
-    {
-        bail!("Previous executable is not an owned installed release; rollback was not attempted");
-    }
-    let expected = fs::read_to_string(release.join(".omputer-release"))?;
-    if bundle_digest(previous_executable, &release.join("resources"))? != expected {
-        bail!("Previous release integrity changed; refusing rollback");
-    }
-    let pending = layout
-        .app
-        .join(format!(".rollback-{}", uuid::Uuid::new_v4()));
-    symlink(
-        Path::new("releases").join(release.file_name().context("Release name missing")?),
-        &pending,
-    )?;
-    fs::rename(pending, layout.current())?;
-    let mut metadata = read_owned_json(&layout.app.join("install.json"))?;
-    metadata.release = expected;
-    persist_metadata(&layout.app.join("install.json"), &metadata)?;
-    sync_directory(&layout.app)
-}
-
 fn validate_app_root(path: &Path) -> Result<()> {
     let info = fs::symlink_metadata(path)?;
     if !info.is_dir() || info.uid() != unsafe { libc::geteuid() } || info.mode() & 0o077 != 0 {

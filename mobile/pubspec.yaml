@@ -1,7 +1,7 @@
 name: omputer
 description: Yerel OMP oturumları için Android denetleyicisi.
 publish_to: none
-version: 1.4.0+23
+version: 1.4.1+24
 environment:
   sdk: '>=3.5.0 <4.0.0'
 dependencies:

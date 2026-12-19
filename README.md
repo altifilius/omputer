@@ -6,9 +6,7 @@ Monitor OMP sessions on your own PC from an Android phone, answer agent question
 
 The current application interface is in Turkish. This README uses English descriptions and includes the existing interface labels where needed.
 
-Current source: **PC 0.4.0 · Android 1.4.0 (23) · bridge 1.2.0 · OMP 18.20.0**. Completed-answer summaries and persistent unread positions now feed unopened-session previews, a decisions-first Inbox and grouped Android answer notifications. Source gates passed 406 Flutter, 127 Rust library plus 9 binary, and 54 Kotlin tests. The signed phone update preserved pairing/data; bounded USB acceptance used the same physical phone with a separate exact-source test package and isolated real PC service. Source publication does not distribute an APK or activate preserved PC/host processes.
-
-Known physical-phone findings: a legacy project-card preview may include commentary, and returning from a notification to a warm app may show a false history-change warning even when the exact answer opens. Fifteen bounded physical assertions passed; this is not a blanket acceptance pass. See [verification](VERIFICATION.md#november14-pc040--android14023--unread-completed-answers).
+Final builds: **PC 0.4.0 · Android 1.4.1 (24) · bridge 1.2.0 · bundled OMP 18.20.0**. Development ended in December 2026. Download the Linux x64 executable and signed APK from the [final release](https://github.com/altifilius/omputer/releases/tag/final-2026-12-19). Android 1.4.1 fixes legacy commentary appearing in project previews and false history-change warnings when reopening a notification. The final Linux build preserves the selected release when readiness takes longer than the update UI deadline instead of reverting just the executable. These are archived builds, not an ongoing support commitment.
 
 **Terminal-question compatibility:** bridge1.1.2 introduced HTML-form asks from terminal OMP18.20.0 through the host's sequential field mode; bridge1.2.0 retains that route. Already-open old terminal processes require their own normal restart at a safe stopping point. See [question delivery report](Raporlar/2026-11-13-omp-soru-iletimi.md).
 
@@ -21,7 +19,7 @@ Known physical-phone findings: a legacy project-card preview may include comment
 
 ## First use — no terminal commands
 
-These steps use the local distribution files. The `dist/` directory is not tracked in Git; source-build instructions are below.
+These steps use the final release downloads (or the same filenames under `dist/` in a local build). The `dist/` directory is not tracked in Git; source-build instructions are below.
 
 1. On your Linux x64 PC, **open `dist/Omputer`**. If your file manager requires it, enable execution permission in the file's properties. The application extracts its bundled OMP runtime, installs itself for your user account, and starts the phone connection. You do not need to install Cargo, Bun, Android Studio, or terminal tooling to run the packaged application.
 2. On your Android phone, **install and open `dist/omputer-android.apk`**. You must approve Android's installation prompt for this source. Both devices must be on the same private Wi-Fi or local network.
@@ -68,6 +66,8 @@ Open the newer PC package to stage it. **Apply update** (`Güncellemeyi uygula`)
 The automatic listener retains a private saved port (8787 on fresh installs, or an explicit existing override). LAN route changes replace only the HTTPS listener/discovery inside the same daemon; pairing identity, local IPC and owned sessions survive. If the port is occupied or a firewall blocks the phone, the app reports the condition rather than silently selecting a different firewall target. It does not weaken firewall policy automatically.
 
 The Android settings footer shows the actual installed version/build. A same-signer `adb install -r` update preserves pairing and private data; do not uninstall or clear data to update. External pairing links always require explicit PC identity/fingerprint and replacement confirmation before changing that trust.
+
+A large local history can extend startup beyond the 25-second update UI deadline. Check the service before retrying. An older executable alone is not a safe rollback after a database migration.
 
 ### Color themes and appearance
 

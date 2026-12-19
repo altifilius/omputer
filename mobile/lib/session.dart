@@ -72,15 +72,21 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
   int? liveWindowStart;
   bool? liveWindowHasMore;
   late String? readingEpoch, readingGeneration;
-  late int readingHistory;
-  Future<void> loadInitial() async {
+  late int readingHistory, readingSourceHistory;
+  int targetLoadRevision = 0;
+  bool reloadTarget = false;
+  Future<void> loadInitial({bool loadLatest = true}) async {
     final c = widget.controller;
     final scope = identity, epoch = c.snapshot.journalEpoch, history = transcript.generation;
-    bool valid() => mounted && identity == scope && c.snapshot.journalEpoch == epoch && transcript.generation == history;
+    final source = transcript.sourceGeneration, generation = c.snapshot.session(widget.sessionId)?.answerSummary?.generation;
+    final ticket = ++targetLoadRevision;
+    bool valid() => mounted && ticket == targetLoadRevision && identity == scope && c.snapshot.journalEpoch == epoch &&
+        transcript.generation == history && transcript.sourceGeneration == source && c.snapshot.session(widget.sessionId)?.answerSummary?.generation == generation;
     final target = widget.initialAnswer?.messageId ?? widget.initialMessageId;
     try {
-      await c.loadMessages(widget.sessionId);
+      if (loadLatest) await c.loadMessages(widget.sessionId);
       if (!valid() || target == null) return;
+      if (transcript.loading) { reloadTarget = true; scheduleVisibility(); return; }
       final session = c.snapshot.session(widget.sessionId);
       var reference = widget.initialAnswer ?? (session == null ? null : c.cachedAnswerReference(session, target));
       final rendered = transcript.messages[target]?.value;
@@ -99,6 +105,7 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
         if (!messages.any((message) => message.id == target && message.sequence == targetReference.sequence)) throw ControllerFailure('Aranan yanıtın kaynağı geçmişte bulunamadı.');
         transcript.merge(messages);
         if (previousStart != null && targetReference.sequence < previousStart) {
+          transcript.hasDisjointPages = true;
           liveWindowStart = previousStart;
           liveWindowHasMore = previousHasMore;
           transcript.hasMore = page['hasMore'] == true;
@@ -153,10 +160,12 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     }
   }
   void returnToLatest() {
+    targetLoadRevision++; reloadTarget = false;
     setState(() { focusedMessage = null; targetFailed = false; locating = false; readError = null; });
     readingEpoch = widget.controller.snapshot.journalEpoch;
     readingGeneration = widget.controller.snapshot.session(widget.sessionId)?.answerSummary?.generation;
     readingHistory = transcript.generation;
+    readingSourceHistory = transcript.sourceGeneration;
     scheduleVisibility();
   }
   late Transcript transcript;
@@ -229,14 +238,41 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     final c = widget.controller;
     final session = c.snapshot.session(widget.sessionId);
     final summary = session?.answerSummary;
-    if (readingEpoch != c.snapshot.journalEpoch || readingGeneration != summary?.generation || readingHistory != transcript.generation) {
+    final cacheChanged = readingHistory != transcript.generation;
+    // Legacy histories have no durable source token: keep their reset fail-closed.
+    final sourceUnverified = cacheChanged && ((c.snapshot.journalEpoch?.trim().isEmpty ?? true) || (summary?.generation.trim().isEmpty ?? true));
+    if (readingEpoch != c.snapshot.journalEpoch || readingGeneration != summary?.generation || readingSourceHistory != transcript.sourceGeneration || sourceUnverified) {
       updateReader(null, false);
       readingEpoch = c.snapshot.journalEpoch; readingGeneration = summary?.generation; readingHistory = transcript.generation;
+      readingSourceHistory = transcript.sourceGeneration;
+      targetLoadRevision++; reloadTarget = false;
       attemptedReads.clear(); attemptedReferences.clear(); liveWindowStart = null; liveWindowHasMore = null;
       if (focusedMessage != null || locating) setState(() { targetFailed = true; locating = false; readError = 'Konuşmanın geçmişi değişti; seçili yanıt yeniden açılmalı. Son mesaja dönebilirsin.'; });
       scheduleVisibility();
       return;
     }
+    if (cacheChanged) {
+      updateReader(null, false);
+      readingHistory = transcript.generation;
+      targetLoadRevision++;
+      attemptedReads.clear(); attemptedReferences.clear(); liveWindowStart = null; liveWindowHasMore = null;
+      // Reconnect/overflow discards pages, not the exact answer selection. Seek
+      // again only after the shared latest loader has drained its stale page.
+      if (!targetFailed && (focusedMessage != null || locating)) {
+        setState(() { locating = true; positionedUser = null; reloadTarget = true; });
+      }
+      scheduleVisibility();
+      return;
+    }
+    if (reloadTarget && !transcript.loading) {
+      reloadTarget = false;
+      unawaited(loadInitial(loadLatest: false));
+      return;
+    }
+    final scope = identity, epoch = c.snapshot.journalEpoch, generation = summary?.generation;
+    final history = transcript.generation, ticket = targetLoadRevision;
+    bool current() => mounted && scope == identity && epoch == c.snapshot.journalEpoch &&
+        generation == c.snapshot.session(widget.sessionId)?.answerSummary?.generation && history == transcript.generation && ticket == targetLoadRevision;
     final latest = summary?.latest;
     final visibleEnds = readingVisible ? answerEnds.where((anchor) => anchor.mounted && answerEndVisible(anchor)).toList() : <_AnswerEndState>[];
     final visibleAnswers = session != null ? visibleEnds.map((anchor) {
@@ -261,7 +297,7 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
         referencePending = true;
         attemptedReferences.add(jsonEncode([identity, c.snapshot.journalEpoch, summary.generation, unresolved.id, unresolved.revision]));
         unawaited(findAnswerReference(session, unresolved, refresh: c.cachedAnswerReference(session, unresolved.id) != null).then<void>((_) {}, onError: (Object error) {
-          if (mounted) setState(() => readError = 'Yanıtın okuma kaynağı alınamadı: $error');
+          if (current()) setState(() => readError = 'Yanıtın okuma kaynağı alınamadı: $error');
         }).whenComplete(() { referencePending = false; scheduleVisibility(); }));
       }
     }
@@ -275,9 +311,9 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     if (readPending || !attemptedReads.add(key)) return;
     readPending = true;
     unawaited(c.markAnswerRead(session, answer, expectedEpoch: c.snapshot.journalEpoch).then<void>((_) {
-      if (mounted && readError != null) setState(() => readError = null);
+      if (current() && readError != null) setState(() => readError = null);
     }, onError: (Object error) {
-      if (mounted) setState(() => readError = 'Okuma konumu kaydedilemedi: $error');
+      if (current()) setState(() => readError = 'Okuma konumu kaydedilemedi: $error');
     }).whenComplete(() { readPending = false; scheduleVisibility(); }));
   }
   @override
@@ -302,6 +338,8 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     readingEpoch = widget.controller.snapshot.journalEpoch;
     readingGeneration = widget.controller.snapshot.session(widget.sessionId)?.answerSummary?.generation;
     readingHistory = transcript.generation;
+    readingSourceHistory = transcript.sourceGeneration;
+    transcript.addListener(scheduleVisibility);
     locating = widget.initialAnswer != null || widget.initialMessageId != null;
     attachedIdentity = identity;
     final storedMode = object(widget.controller.localState['sections'])['lastMode'];
@@ -321,7 +359,8 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     message.removeListener(draftChanged);
     // A deep target merges disjoint pages, but its live paging boundary is
     // route-local. Do not retain that cache after losing the boundary.
-    if (liveWindowStart != null && transcript.before != null && transcript.before! < liveWindowStart!) transcript.reset();
+    transcript.removeListener(scheduleVisibility);
+    if (liveWindowStart != null && transcript.before != null && transcript.before! < liveWindowStart!) transcript.reset(sourceChanged: false);
     widget.controller.releaseTranscript(widget.sessionId);
     message.dispose(); scroll.dispose(); super.dispose();
   }
@@ -614,7 +653,7 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
         final ids = (focusedMessage == null && liveWindowStart != null ? transcript.ids.where((id) => transcript.messages[id]!.value.sequence >= liveWindowStart!) : transcript.ids.take(visibleEnd)).toList();
         final hasMore = focusedMessage == null ? liveWindowHasMore ?? transcript.hasMore : transcript.hasMore;
         final entries = compactConversationEntries(ids, transcript.messages);
-        return ListView.builder(key: PageStorageKey('transcript:${widget.sessionId}:${focusedMessage ?? 'live'}'), controller: scroll, reverse: true, padding: const EdgeInsets.only(bottom: 24), itemCount: entries.length + 1, itemBuilder: (context, index) {
+        return ListView.builder(key: PageStorageKey('transcript:${widget.sessionId}:${transcript.generation}:${focusedMessage ?? 'live'}'), controller: scroll, reverse: true, padding: const EdgeInsets.only(bottom: 24), itemCount: entries.length + 1, itemBuilder: (context, index) {
           if (index == entries.length) return Column(children: [if (hasMore) TextButton.icon(onPressed: transcript.loading ? null : loadOlder, icon: transcript.loading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.history_rounded), label: const Text('Önceki mesajları yükle')), if (transcript.error != null) ErrorNotice(transcript.error!, onRetry: loadOlder)]);
           final entry = entries[entries.length - index - 1];
           final notifiers = entry.messageIds.map((id) => transcript.messages[id]!).toList();

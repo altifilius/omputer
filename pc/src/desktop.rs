@@ -145,14 +145,17 @@ fn worker(
                         match installation
                             .as_ref()
                             .context("Uygulama henüz kurulmadı")
-                            .and_then(supervisor::apply_update)
+                            .and_then(supervisor::restart_owned)
                         {
                             Ok(()) => {
                                 state.status = None;
                                 state.phase = "Güncelleme uygulanıyor…".into();
                                 waiting_since = Instant::now();
                             }
-                            Err(error) => state.error = Some(format!("{error:#}")),
+                            Err(error) => {
+                                waiting_since = Instant::now();
+                                state.error = Some(format!("{error:#}"));
+                            }
                         }
                     }
                     Command::SaveCloseUpdate => {
@@ -167,7 +170,7 @@ fn worker(
                                 .collect();
                             let install =
                                 installation.as_ref().context("Uygulama henüz kurulmadı")?;
-                            supervisor::apply_update(install)?;
+                            supervisor::restart_owned(install)?;
                             Ok(())
                         })();
                         match result { Ok(()) => state.notice=Some("Kaydedilen oturumlar kapatıldı ve güncelleme uygulandı. Aşağıdaki düğmeyle devam edebilirsiniz.".into()), Err(error)=>state.error=Some(format!("{error:#}")) }
@@ -271,7 +274,7 @@ fn worker(
                     if state
                         .error
                         .as_ref()
-                        .is_some_and(|e| e.starts_with("Hizmete bağlanılamadı"))
+                        .is_some_and(|e| e.starts_with("Hizmete bağlanılamadı") || e.starts_with("Güncelleme henüz hazır değil"))
                     {
                         state.error = None;
                     }

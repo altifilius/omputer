@@ -116,6 +116,81 @@ void main() {
     await close(controller, native);
   });
 
+  for (final explicitReconnect in [false, true]) {
+    for (final hasOlder in [false, true]) {
+      test('modern same-source ${explicitReconnect ? 'reconnect' : 'resume'} retains contiguous cached history and ${hasOlder ? 'open' : 'exhausted'} pagination', () async {
+        final native = RecoveryNative()..cached = {
+          'sequence': 1, 'journalEpoch': 'epoch-one',
+          'sessions': [{'id': 'session', 'answerSummary': {'generation': 'history-one', 'count': 0, 'latest': null}}],
+        };
+        final controller = OmputerController(adapter: native);
+        await controller.initialize();
+        final latest = controller.loadMessages('session');
+        native.pages.last.complete({'messages': [message('latest', 100)], 'hasMore': true});
+        await latest;
+        final older = controller.loadMessages('session', older: true);
+        native.pages.last.complete({'messages': [message('first', 1)], 'hasMore': hasOlder});
+        await older;
+        final store = controller.transcript('session');
+        final cacheGeneration = store.generation, sourceGeneration = store.sourceGeneration;
+
+        native.cached = {...native.cached, 'sequence': 2};
+        if (explicitReconnect) { await controller.reconnect(); }
+        else { await controller.reloadConnection(); }
+        native.pages.last.complete({'messages': [message('newest', 101)], 'hasMore': true});
+        await Future<void>.delayed(Duration.zero);
+
+        expect(store.ids, ['first', 'latest', 'newest']);
+        expect(store.before, 1);
+        expect(store.loaded, isTrue);
+        expect(store.hasMore, hasOlder,
+          reason: 'A latest-page refresh must not replace the oldest cached paging boundary.');
+        expect(store.generation, cacheGeneration + 1);
+        expect(store.sourceGeneration, sourceGeneration);
+        expect(native.pages, hasLength(3));
+        final nextOlder = controller.loadMessages('session', older: true);
+        if (hasOlder) {
+          expect(Uri.parse('${native.calls.last['path']}').queryParameters['before'], '1');
+          native.pages.last.complete({'messages': [message('oldest', 0)], 'hasMore': false});
+        }
+        await nextOlder;
+        expect(native.pages, hasLength(hasOlder ? 4 : 3));
+        expect(store.hasMore, isFalse);
+        await close(controller, native);
+      });
+    }
+  }
+
+  for (final explicitReconnect in [false, true]) {
+    test('modern ${explicitReconnect ? 'reconnect' : 'resume'} preserves loaded history while fencing a late refresh page', () async {
+      final native = RecoveryNative()..cached = {
+        'sequence': 1, 'journalEpoch': 'epoch-one',
+        'sessions': [{'id': 'session', 'answerSummary': {'generation': 'history-one', 'count': 0, 'latest': null}}],
+      };
+      final controller = OmputerController(adapter: native); await controller.initialize();
+      final initial = controller.loadMessages('session');
+      native.pages.last.complete({'messages': [message('first', 1), {...message('latest', 100), 'revision': 2}], 'hasMore': false});
+      await initial;
+      final store = controller.transcript('session');
+      final sourceGeneration = store.sourceGeneration;
+      final stale = controller.loadMessages('session');
+      if (explicitReconnect) { await controller.reconnect(); }
+      else { await controller.reloadConnection(); }
+      native.pages[1].complete({'messages': [{...message('latest', 100), 'revision': 99, 'content': 'obsolete refresh'}, message('obsolete', 101)], 'hasMore': true});
+      await stale;
+      expect(native.pages, hasLength(3));
+      expect(store.ids, ['first', 'latest']);
+      expect(store.messages['latest']!.value.revision, 2);
+      native.pages.last.complete({'messages': [{...message('latest', 100), 'revision': 3}, message('newest', 102)], 'hasMore': true});
+      await Future<void>.delayed(Duration.zero);
+      expect(store.ids, ['first', 'latest', 'newest']);
+      expect(store.messages['latest']!.value.revision, 3);
+      expect(store.hasMore, isFalse);
+      expect(store.sourceGeneration, sourceGeneration);
+      await close(controller, native);
+    });
+  }
+
   test('foreground reload fences an older in-flight page and automatically fetches current history', () async {
     final native = RecoveryNative();
     final controller = OmputerController(adapter: native);

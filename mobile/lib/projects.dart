@@ -73,6 +73,10 @@ class _ProjectScreenState extends State<ProjectScreen> {
     final sessions = ordered.where((s) => s.name.toLowerCase().contains(query.toLowerCase()) && (filter == 'all' || (filter == 'pinned' ? pins['session:${s.id}'] == true : filter == 'archive' ? s.archived && !s.activeUnbridged : c.connection.connected && s.isWorking))).toList();
     final pending = c.snapshot.pending.where((i) => i.projectId == p.id).toList();
     final working = c.connection.connected && ordered.any((s) => s.isWorking);
+    final activitySession = c.snapshot.session(p.activity?.sessionId ?? '');
+    final activityAnswer = activitySession?.projectId == p.id
+        ? (activitySession!.answerSummary != null ? activitySession.answerSummary!.latest?.preview : p.activity?.lastAssistantText)
+        : null;
     return Scaffold(appBar: AppBar(title: Text(p.name), actions: [IconButton(tooltip: 'Yeni oturum', onPressed: c.connection.connected ? () => openScreen(context, NewSessionScreen(controller: c, projectId: p.id)) : null, icon: const Icon(Icons.add_rounded)), IconButton(tooltip: 'Proje dosyalarını incele', onPressed: () => openScreen(context, ProjectFilesScreen(controller: c, project: p)), icon: const Icon(Icons.folder_copy_outlined))]), body: SafeArea(top: false, child: CustomScrollView(key: PageStorageKey('project:${p.id}'), slivers: [
       SliverToBoxAdapter(child: ConnectionBanner(c)),
       if (working) SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.fromLTRB(24, 8, 24, 8), child: Row(children: [const WorkingAvatar(size: 56), const SizedBox(width: 12), Expanded(child: Text('Bu projede çalışma sürüyor', style: Theme.of(context).textTheme.bodyMedium))]))),
@@ -84,7 +88,7 @@ class _ProjectScreenState extends State<ProjectScreen> {
       SliverList.builder(itemCount: sessions.length, itemBuilder: (context, index) => LocalSessionRow(controller: c, session: sessions[index], key: ValueKey(sessions[index].id))),
       if (p.activity case final activity? when activity.hasContext) SliverToBoxAdapter(child: ExpansionTile(key: PageStorageKey('activity:${p.id}'), tilePadding: const EdgeInsets.symmetric(horizontal: 24), childrenPadding: const EdgeInsets.all(24), title: const Text('Son kaldığın yer'), subtitle: Text('Konuşmadan ve görevlerden · ${dateLabel(activity.updatedAt)}'), children: [
         if (activity.goal.isNotEmpty) SelectableText(activity.goal),
-        if (activity.lastAssistantText.isNotEmpty) LocalMarkdown(data: activity.lastAssistantText, onOpenFile: (path, line) => openScreen(context, FilePreviewScreen(controller: c, project: p, initialPath: path, initialLine: line))),
+        if (activityAnswer != null && activityAnswer.trim().isNotEmpty) LocalMarkdown(key: PageStorageKey('activity-answer:${p.id}'), data: activityAnswer, onOpenFile: (path, line) => openScreen(context, FilePreviewScreen(controller: c, project: p, initialPath: path, initialLine: line))),
         if (activity.nextStep.isNotEmpty) SelectableText('Sıradaki iş: ${activity.nextStep}'),
         FilledButton.tonalIcon(onPressed: () => openScreen(context, SessionScreen(controller: c, sessionId: activity.sessionId), checkpoint: true), icon: const Icon(Icons.arrow_forward_rounded), label: const Text('Konuşmayı görüntüle')),
       ])),

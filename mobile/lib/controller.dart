@@ -54,6 +54,10 @@ class Transcript extends ChangeNotifier {
   bool loading = false, loaded = false, hasMore = true;
   String? error;
   int generation = 0;
+  // Cache reloads fence pages without replacing the selected source history.
+  int sourceGeneration = 0;
+  // Exact-target pages rely on a route-local live paging boundary.
+  bool hasDisjointPages = false;
   bool refreshAfterLoad = false;
   int? get before => ids.isEmpty ? null : messages[ids.first]!.value.sequence;
 
@@ -82,13 +86,15 @@ class Transcript extends ChangeNotifier {
     notifyListeners();
   }
 
-  void reset() {
+  void reset({bool sourceChanged = true}) {
     generation++;
+    if (sourceChanged) sourceGeneration++;
     for (final message in messages.values) { message.dispose(); }
     messages.clear();
     ids = [];
     hasMore = true;
     loaded = false;
+    hasDisjointPages = false;
     error = null;
     notifyListeners();
   }
@@ -130,6 +136,9 @@ class OmputerController extends ChangeNotifier {
   final Set<String> _startingDrafts = {};
   final Map<String, Json> _catalogs = {};
   final Map<String, Map<String, AnswerReference>> _answerReferences = {};
+  // Source resets must fence unopened/evicted conversations too.
+  final Map<String, int> _answerSourceRevisions = {};
+  final Map<String, String?> _retiredAnswerGenerations = {};
   List<Json> get operations => _operations.values.toList()..sort((a, b) => '${b['createdAt'] ?? ''}'.compareTo('${a['createdAt'] ?? ''}'));
   List<Json> operationsFor(String sessionId) => operations.where((entry) => entry['sessionId'] == sessionId).toList();
   StreamSubscription<Object?>? _subscription;
@@ -160,6 +169,7 @@ class OmputerController extends ChangeNotifier {
       _acceptedResponses.clear(); _acceptedAnswers.clear(); _acceptedAt.clear();
       _catalogs.clear();
       _answerReferences.clear();
+      _retiredAnswerGenerations.clear();
       for (final entry in _transcripts.entries.toList()) {
         entry.value.reset();
         if (entry.value.loading) entry.value.refreshAfterLoad = true;
@@ -176,6 +186,10 @@ class OmputerController extends ChangeNotifier {
       interaction.respondedAt ??= _acceptedAt[interaction.id];
     }
     snapshot = incoming;
+    _retiredAnswerGenerations.removeWhere((id, generation) {
+      final summary = incoming.session(id)?.answerSummary;
+      return summary != null && summary.generation.trim().isNotEmpty && summary.generation != generation;
+    });
     final currentAnswerKeys = incoming.sessions.where((s) => s.answerSummary != null).map(_answerKey).toSet();
     _answerReferences.removeWhere((key, _) => !currentAnswerKeys.contains(key));
     for (final session in incoming.sessions) {
@@ -264,7 +278,7 @@ class OmputerController extends ChangeNotifier {
         case 'history_reset':
           if (_switchingPair) return;
           for (final entry in _transcripts.entries.toList()) {
-            entry.value.reset();
+            entry.value.reset(sourceChanged: false);
             if (entry.value.loading) entry.value.refreshAfterLoad = true;
             else unawaited(loadMessages(entry.key));
           }
@@ -288,7 +302,21 @@ class OmputerController extends ChangeNotifier {
       case 'session.event':
         if (data['type'] == 'transcript_reset') {
           final sessionId = '${event['sessionId'] ?? ''}';
-          if (sessionId.isNotEmpty) _transcripts[sessionId]?.reset();
+          if (sessionId.isNotEmpty) {
+            _answerSourceRevisions[sessionId] = (_answerSourceRevisions[sessionId] ?? 0) + 1;
+            final session = snapshot.session(sessionId);
+            final resetSequence = (event['sequence'] as num?)?.toInt();
+            // Native drains its newest authoritative snapshot before covered
+            // journal events. That snapshot already includes this replacement.
+            final covered = resetSequence != null && resetSequence > 0 &&
+                event['journalEpoch'] == snapshot.journalEpoch &&
+                (snapshot.journalEpoch?.trim().isNotEmpty ?? false) &&
+                snapshot.sequence >= resetSequence &&
+                (session?.answerSummary?.generation.trim().isNotEmpty ?? false);
+            if (!covered) _retiredAnswerGenerations[sessionId] = session?.answerSummary?.generation;
+            if (session != null) _answerReferences.remove(_answerKey(session));
+            _transcripts[sessionId]?.reset();
+          }
         }
       case 'message.upsert':
         final sessionId = '${event['sessionId'] ?? data['sessionId'] ?? ''}';
@@ -328,19 +356,27 @@ class OmputerController extends ChangeNotifier {
     final marker = answerReadMarker(session.id);
     return last != null && (marker['messageId'] != last.id || marker['revision'] != last.revision);
   }
-  String? answerPreview(Session session) => session.answerSummary?.latest?.preview ?? session.lastAssistantText;
+  String? answerPreview(Session session) => session.answerSummary != null ? session.answerSummary!.latest?.preview : session.lastAssistantText;
+  bool _currentAnswerSource(Session session) => !_retiredAnswerGenerations.containsKey(session.id) &&
+      snapshot.session(session.id)?.answerSummary?.generation == session.answerSummary?.generation;
+  void _requireAnswerSource(Session session) {
+    if (!_currentAnswerSource(session)) throw ControllerFailure('Konuşmanın geçmişi değişti. Gelen kutusunu yenile.', 'history_changed');
+  }
   Future<void> markAnswerRead(Session session, AnswerReference answer, {String? expectedEpoch}) => _guard(() async {
     final identity = _identityRevision;
     final scope = localState['identity'];
     final epoch = expectedEpoch ?? snapshot.journalEpoch;
     final generation = session.answerSummary?.generation;
-    if (generation == null || snapshot.journalEpoch != epoch || snapshot.session(session.id)?.answerSummary?.generation != generation) {
+    final source = _transcripts[session.id]?.sourceGeneration ?? 0;
+    final sourceRevision = _answerSourceRevisions[session.id] ?? 0;
+    if (generation == null || snapshot.journalEpoch != epoch || !_currentAnswerSource(session)) {
       throw ControllerFailure('Konuşmanın geçmişi değişti; okuma konumu değiştirilmedi.', 'history_changed');
     }
     final state = object(await native.invoke('answerRead', {'sessionId': session.id,
       'expectedJournalEpoch': epoch, 'generation': generation,
       'messageId': answer.messageId, 'revision': answer.revision, 'sequence': answer.sequence, 'ordinal': answer.ordinal}));
-    if (_disposed || identity != _identityRevision || scope != localState['identity'] || snapshot.journalEpoch != epoch || snapshot.session(session.id)?.answerSummary?.generation != generation) return;
+    if (_disposed || identity != _identityRevision || scope != localState['identity'] || snapshot.journalEpoch != epoch || !_currentAnswerSource(session) ||
+        (_answerSourceRevisions[session.id] ?? 0) != sourceRevision || (_transcripts[session.id]?.sourceGeneration ?? 0) != source) return;
     if (state['identity'] != scope) throw ControllerFailure('Bilgisayar eşleştirmesi değişti.', 'connection_changed');
     final key = 'session:${session.id}';
     final incoming = object(object(object(state['sections'])['read'])[key]);
@@ -356,17 +392,27 @@ class OmputerController extends ChangeNotifier {
   });
   Future<AnswerReference?> firstUnreadAnswer(Session session) async {
     final summary = session.answerSummary;
-    if (summary != null && snapshot.session(session.id)?.answerSummary?.generation != summary.generation) {
+    _requireAnswerSource(session);
+    final identity = _identityRevision, epoch = snapshot.journalEpoch;
+    final sourceRevision = _answerSourceRevisions[session.id] ?? 0;
+    Future<AnswerReference?> resolve() async {
+      if (summary == null || unreadAnswerCount(session) == 0) return null;
+      final marker = answerReadMarker(session.id);
+      final ordinal = summary.matchesMarker(marker, snapshot.journalEpoch)
+          ? ((marker['ordinal'] as num?)?.toInt() ?? 0).clamp(0, summary.count) : 0;
+      if (ordinal >= summary.count) return summary.latest;
+      final answers = await answerReferences(session, after: ordinal);
+      if (answers.isEmpty) throw ControllerFailure('Okunmamış yanıtın kaynağı alınamadı. Bağlantıyı yenile.', 'answer_unavailable');
+      return answers.first;
+    }
+    // Even latest/null shortcuts cross an async navigation boundary.
+    final answer = await resolve();
+    if (_disposed || identity != _identityRevision || snapshot.journalEpoch != epoch ||
+        (_answerSourceRevisions[session.id] ?? 0) != sourceRevision) {
       throw ControllerFailure('Konuşmanın geçmişi değişti. Gelen kutusunu yenile.', 'history_changed');
     }
-    if (summary == null || unreadAnswerCount(session) == 0) return null;
-    final marker = answerReadMarker(session.id);
-    final ordinal = summary.matchesMarker(marker, snapshot.journalEpoch)
-        ? ((marker['ordinal'] as num?)?.toInt() ?? 0).clamp(0, summary.count) : 0;
-    if (ordinal >= summary.count) return summary.latest;
-    final answers = await answerReferences(session, after: ordinal);
-    if (answers.isEmpty) throw ControllerFailure('Okunmamış yanıtın kaynağı alınamadı. Bağlantıyı yenile.', 'answer_unavailable');
-    return answers.first;
+    _requireAnswerSource(session);
+    return answer;
   }
   String _answerKey(Session session) => jsonEncode([session.id, snapshot.journalEpoch, session.answerSummary?.generation]);
   void _trimAnswerReferences(Map<String, AnswerReference> references) {
@@ -374,17 +420,17 @@ class OmputerController extends ChangeNotifier {
     while (_answerReferences.length > 8) { _answerReferences.remove(_answerReferences.keys.first); }
   }
   AnswerReference? cachedAnswerReference(Session session, String messageId) {
+    if (!_currentAnswerSource(session)) return null;
     final latest = session.answerSummary?.latest;
     final cached = _answerReferences[_answerKey(session)]?[messageId];
     return latest?.messageId == messageId && (cached == null || latest!.isAtLeastAsCurrentAs(cached)) ? latest : cached;
   }
   Future<List<AnswerReference>> answerReferences(Session session, {int after = 0, bool refresh = false}) async {
     final summary = session.answerSummary;
-    if (summary != null && snapshot.session(session.id)?.answerSummary?.generation != summary.generation) {
-      throw ControllerFailure('Konuşmanın geçmişi değişti. Gelen kutusunu yenile.', 'history_changed');
-    }
+    _requireAnswerSource(session);
     if (summary == null || after >= summary.count) return [];
     final key = _answerKey(session), epoch = snapshot.journalEpoch;
+    final sourceRevision = _answerSourceRevisions[session.id] ?? 0;
     final cached = _answerReferences[key]?.values.where((ref) => ref.ordinal > after).toList()
       ?..sort((a, b) => a.ordinal.compareTo(b.ordinal));
     if (!refresh && cached != null && cached.isNotEmpty && cached.first.ordinal == after + 1) {
@@ -394,7 +440,8 @@ class OmputerController extends ChangeNotifier {
     }
     if (!refresh && summary.latest?.ordinal == after + 1) return [summary.latest!];
     final page = await request('GET', '/v1/sessions/${Uri.encodeComponent(session.id)}/answers?generation=${Uri.encodeQueryComponent(summary.generation)}&after=$after&limit=100');
-    if (_disposed || snapshot.journalEpoch != epoch || page['generation'] != summary.generation || snapshot.session(session.id)?.answerSummary?.generation != summary.generation) {
+    if (_disposed || snapshot.journalEpoch != epoch || page['generation'] != summary.generation || !_currentAnswerSource(session) ||
+        (_answerSourceRevisions[session.id] ?? 0) != sourceRevision) {
       throw ControllerFailure('Konuşmanın geçmişi değişti. Gelen kutusunu yenile.', 'history_changed');
     }
     final answers = objects(page['answers']).map(AnswerReference.fromJson).toList();
@@ -506,6 +553,7 @@ class OmputerController extends ChangeNotifier {
     _responding.clear();
     _operations.clear(); _operationWrites.clear(); _catalogs.clear();
     _answerReferences.clear();
+    _answerSourceRevisions.clear(); _retiredAnswerGenerations.clear();
     _draftWrites = Future.value();
     draftChanges.value = null;
     _reconciliation = null;
@@ -561,7 +609,8 @@ class OmputerController extends ChangeNotifier {
   void _reloadTranscripts() {
     for (final entry in _transcripts.entries.toList()) {
       final store = entry.value;
-      store.generation++;
+      if (store.hasDisjointPages) { store.reset(sourceChanged: false); }
+      else { store.generation++; }
       if (store.loading) store.refreshAfterLoad = true;
       else unawaited(loadMessages(entry.key));
     }

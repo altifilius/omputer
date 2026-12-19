@@ -232,7 +232,7 @@ pub fn restart_owned(install: &Installation) -> Result<()> {
             thread::sleep(Duration::from_millis(200));
         }
         bail!(
-            "Güncelleme henüz hazır değil. Yerel bağlantı bilgilerini kontrol edip yeniden deneyin; eski kaynaklar ve eşleştirme korundu"
+            "Güncelleme henüz hazır değil. Büyük geçmişin hazırlanması birkaç dakika sürebilir. Hizmet ve seçili sürüm korunuyor; yeniden başlatmadan yerel hizmet durumunu kontrol edin"
         )
     })();
     if result.is_err() {
@@ -242,20 +242,6 @@ pub fn restart_owned(install: &Installation) -> Result<()> {
     result
 }
 
-/// Apply only the staged release; restore its predecessor if readiness fails.
-/// User data is never removed or rewritten by binary rollback.
-pub fn apply_update(install: &Installation) -> Result<()> {
-    let (_, pid) = admin_with_pid(&install.layout.state, "status", json!({}))?;
-    let previous = fs::read_link(format!("/proc/{pid}/exe"))?;
-    let result = restart_owned(install);
-    if let Err(error) = result {
-        setup::rollback_release(&install.layout, &previous)?;
-        // A failing candidate may have exited; start only our owned integration.
-        let _ = restart_owned(install).or_else(|_| ensure_running(install, true).map(|_| ()));
-        bail!("Update failed; previous executable restored, user data preserved: {error:#}");
-    }
-    Ok(())
-}
 
 pub fn ensure_running(install: &Installation, retry: bool) -> Result<Startup> {
     let already_ready =

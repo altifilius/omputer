@@ -63,13 +63,19 @@ Map<String, ProjectSummary> projectSummaries(
   return summaries;
 }
 
-String _continuationPreview(Project project) {
+String _continuationPreview(OmputerController controller, Project project) {
   final activity = project.activity;
+  final session = controller.snapshot.session(activity?.sessionId ?? '');
+  final summary = session?.answerSummary;
+  // Activity text is a legacy raw projection. A present index, including an
+  // empty one, is authoritative only for this activity's exact project/session.
+  final assistant = session == null || session.projectId != project.id ? ''
+      : summary != null ? summary.latest?.preview ?? '' : activity?.lastAssistantText ?? '';
   final activityIsNewer = activity != null && activity.updatedAt != null &&
       (project.memoryUpdatedAt == null || activity.updatedAt!.isAfter(project.memoryUpdatedAt!));
   final candidates = activityIsNewer
-      ? [activity.nextStep, activity.lastAssistantText, project.summary, project.nextStep]
-      : [project.summary, project.nextStep, activity?.nextStep ?? '', activity?.lastAssistantText ?? ''];
+      ? [activity.nextStep, assistant, project.summary, project.nextStep]
+      : [project.summary, project.nextStep, activity?.nextStep ?? '', assistant];
   final source = candidates.where((value) => value.trim().isNotEmpty).firstOrNull;
   if (source == null) return 'Son durum henüz kaydedilmedi';
   return source
@@ -138,7 +144,7 @@ class ProjectOverviewCard extends StatelessWidget {
         ]),
         const SizedBox(height: 8),
         Text(
-          _continuationPreview(project),
+          _continuationPreview(controller, project),
           maxLines: expanded ? 5 : 3,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant, height: 1.4),
